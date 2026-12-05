@@ -10,6 +10,10 @@ struct RegisterBody: Decodable {
     /// Required on a relay that sells push, the first time a device registers
     /// and whenever its entitlement has lapsed; ignored everywhere else.
     var signedTransaction: String?
+    /// The app's RevenueCat App User ID, for a relay that also honours grants
+    /// the operator handed out there (`GrantVerifier`). Asked about only when
+    /// no active App Store purchase is shown; never read as proof of payment.
+    var revenueCatAppUserId: String?
 }
 
 /// The body Apple POSTs for an App Store Server Notification V2.
@@ -171,28 +175,63 @@ public func buildRouter<Context: RequestContext>(
             return Response(status: .noContent)
         }
         let existing = try await store.registration(deviceId: body.deviceId)
-        let entitlement: Entitlement
+        let paid = Payment.Failure.self
+        // 1. The App Store: Apple's signature is the only proof of payment.
+        var purchase: Entitlement?
+        var purchaseRefusal: Payment.Failure?
         if let proof = body.signedTransaction {
             do {
-                entitlement = try await store.upsertEntitlement(
+                purchase = try await store.upsertEntitlement(
                     entitlements.verifier.verify(.signedTransaction(proof))
                 )
             } catch let error as EntitlementError {
-                relayLog("[push] registration of \(body.deviceId) refused: \(error)")
-                if case .retryable = error {
-                    return refusal(.serviceUnavailable, "entitlementUnavailable")
-                }
-                return refusal(.init(code: 402, reasonPhrase: "Payment Required"), "entitlementInvalid")
+                relayLog("[push] registration of \(body.deviceId): App Store proof refused: \(error)")
+                if case .retryable = error { purchaseRefusal = paid.unavailable } else { purchaseRefusal = paid.invalid }
             }
-        } else if let id = existing?.entitlementId, let stored = try await store.entitlement(id: id) {
+        } else if let id = existing?.entitlementId, !id.hasPrefix(Entitlement.grantPrefix),
+            let stored = try await store.entitlement(id: id)
+        {
             // A re-registration (new APNs token, every launch) rides on the
             // entitlement already proven; StoreKit is not asked again.
-            entitlement = stored
-        } else {
-            return refusal(.init(code: 402, reasonPhrase: "Payment Required"), "entitlementRequired")
+            purchase = stored
         }
-        guard entitlement.isActive(at: now(), grace: entitlements.grace) else {
-            return refusal(.init(code: 402, reasonPhrase: "Payment Required"), "entitlementExpired")
+        var chosen = purchase.flatMap { $0.isActive(at: now(), grace: entitlements.grace) ? $0 : nil }
+
+        // 2. Otherwise a grant the operator handed out, if this relay takes them.
+        var grantUnavailable = false
+        if chosen == nil, let grants = entitlements.grants, let customer = body.revenueCatAppUserId {
+            switch try await resolveGrant(
+                customer: customer, existing: existing, grants: grants, store: store,
+                recheck: entitlements.grantRecheck, now: now()
+            ) {
+            case .active(let grant):
+                chosen = grant
+                relayLog("[push] registration of \(body.deviceId) uses grant \(grant.originalTransactionId)")
+            case .none:
+                break
+            case .unavailable(let reason):
+                relayLog("[push] registration of \(body.deviceId): grant lookup failed: \(reason)")
+                grantUnavailable = true
+            }
+        }
+
+        guard let entitlement = chosen else {
+            // Asking again can help only when something couldn't answer.
+            if grantUnavailable || purchaseRefusal == paid.unavailable {
+                return refusal(.serviceUnavailable, "entitlementUnavailable")
+            }
+            if purchaseRefusal == paid.invalid {
+                return refusal(.init(code: 402, reasonPhrase: "Payment Required"), "entitlementInvalid")
+            }
+            if let purchase {
+                relayLog(
+                    "[push] registration of \(body.deviceId) refused: "
+                        + lapseSummary(purchase, proofSent: body.signedTransaction != nil)
+                )
+                return refusal(.init(code: 402, reasonPhrase: "Payment Required"), "entitlementExpired")
+            }
+            relayLog("[push] registration of \(body.deviceId) refused: no purchase shown")
+            return refusal(.init(code: 402, reasonPhrase: "Payment Required"), "entitlementRequired")
         }
         // The device itself never counts against its own limit, so
         // re-registering is always allowed.
@@ -287,7 +326,12 @@ public func buildRouter<Context: RequestContext>(
         // buys is the APNs leg.
         if let entitlements {
             let active: Bool
-            if let id = registration.entitlementId, let entitlement = try await store.entitlement(id: id) {
+            if let id = registration.entitlementId, var entitlement = try await store.entitlement(id: id) {
+                if let grants = entitlements.grants, entitlement.isGrant, entitlement.revokedAt == nil,
+                    let due = entitlement.expiresAt, due <= now()
+                {
+                    entitlement = await recheckGrant(entitlement, grants: grants, store: store, recheck: entitlements.grantRecheck, now: now())
+                }
                 active = entitlement.isActive(at: now(), grace: entitlements.grace)
             } else {
                 active = false
@@ -377,6 +421,78 @@ func registrationSummary(sent: String?, stored: String?) -> String {
 }
 
 func tokenSuffix(_ token: String) -> String { "…" + token.suffix(6) }
+
+/// Why the App Store path turned a registration away.
+enum Payment {
+    enum Failure: Equatable {
+        case invalid
+        case unavailable
+    }
+}
+
+enum GrantResolution {
+    case active(Entitlement)
+    case none
+    case unavailable(String)
+}
+
+/// A device's grant: the one it is registered with while that is still
+/// fresh, otherwise whatever the grant source says now.
+func resolveGrant(
+    customer: String, existing: DeviceRegistration?, grants: any GrantVerifier,
+    store: any RelayStorage, recheck: TimeInterval, now: Date
+) async throws -> GrantResolution {
+    if let id = existing?.entitlementId, id.hasPrefix(Entitlement.grantPrefix),
+        let stored = try await store.entitlement(id: id), stored.revokedAt == nil,
+        let due = stored.expiresAt, due > now
+    {
+        return .active(stored)
+    }
+    do {
+        guard let grant = try await grants.activeGrant(customerId: customer) else { return .none }
+        if let endsAt = grant.endsAt, endsAt <= now { return .none }
+        let stored = try await store.upsertEntitlement(.grant(grant, checkedAt: now, recheck: recheck))
+        return .active(stored)
+    } catch EntitlementError.retryable(let reason) {
+        return .unavailable(reason)
+    }
+}
+
+/// Asks the grant source again about a grant that is due. Keeps the stored
+/// answer when the source can't be reached: the policy's grace then decides,
+/// so an outage costs nobody push for the first hour.
+func recheckGrant(
+    _ entitlement: Entitlement, grants: any GrantVerifier, store: any RelayStorage,
+    recheck: TimeInterval, now: Date
+) async -> Entitlement {
+    guard let customer = entitlement.grantCustomerId else { return entitlement }
+    do {
+        if let grant = try await grants.activeGrant(customerId: customer), grant.endsAt.map({ $0 > now }) ?? true {
+            return try await store.upsertEntitlement(.grant(grant, checkedAt: now, recheck: recheck))
+        }
+        relayLog("[push] grant \(entitlement.originalTransactionId) ended")
+        return try await store.upsertEntitlement(.endedGrant(customerId: customer, at: now))
+    } catch {
+        relayLog("[push] grant \(entitlement.originalTransactionId) recheck failed: \(error)")
+        return entitlement
+    }
+}
+
+/// Why a known entitlement no longer pays for a registration:
+/// `entitlement 123 ended 2026-12-02T21:36:38Z, no proof sent`. Whether the
+/// app sent a proof tells a lapsed subscription from a stale one on the device.
+func lapseSummary(_ entitlement: Entitlement, proofSent: Bool) -> String {
+    let reason: String
+    if let revokedAt = entitlement.revokedAt {
+        reason = "revoked \(revokedAt.ISO8601Format())"
+    } else if let expiresAt = entitlement.expiresAt {
+        reason = "ended \(expiresAt.ISO8601Format())"
+    } else {
+        reason = "inactive"
+    }
+    return "entitlement \(entitlement.originalTransactionId) \(reason), "
+        + (proofSent ? "proof sent" : "no proof sent")
+}
 
 private func refusal(_ status: HTTPResponse.Status, _ error: String, maxDevices: Int? = nil) -> Response {
     let body = (try? JSONEncoder().encode(RegistrationRefusal(error: error, maxDevices: maxDevices))) ?? Data()

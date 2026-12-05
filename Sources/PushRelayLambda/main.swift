@@ -38,15 +38,25 @@ let sender = try await makeSender(runtime: runtime, httpClient: httpClient, owns
 // Apple's signature on an active subscription *in addition to* the shared
 // token: the token keeps scripted clients out, the subscription is what pays.
 let appStoreVerifier = try AppStoreEntitlementVerifier.fromEnvironment(environment)
+// Grants: REVENUECAT_API_KEY (read-only, REST API v2) and REVENUECAT_PROJECT_ID
+// let the operator hand out free access in RevenueCat. Only asked when no
+// active App Store purchase is shown; paying is still proven by Apple alone.
+let grantVerifier = try RevenueCatGrantVerifier.fromEnvironment(environment, httpClient: httpClient)
 let entitlements = appStoreVerifier.map {
     EntitlementPolicy(
         verifier: $0,
-        maxDevicesPerEntitlement: environment["APPSTORE_MAX_DEVICES"].flatMap(Int.init) ?? 10
+        maxDevicesPerEntitlement: environment["APPSTORE_MAX_DEVICES"].flatMap(Int.init) ?? 10,
+        grants: grantVerifier,
+        grantRecheck: environment["GRANT_RECHECK_SECONDS"].flatMap(Double.init)
+            ?? EntitlementPolicy.defaultGrantRecheck
     )
 }
 if let appStoreVerifier {
     let accepted = appStoreVerifier.configuration.environments.map(\.rawValue).joined(separator: ", ")
     relayLog("[push] App Store entitlements required for APNs delivery (accepting \(accepted))")
+    if let grantVerifier {
+        relayLog("[push] RevenueCat grants accepted (project \(grantVerifier.projectId))")
+    }
 } else if runtime.authToken == nil {
     relayLog("[push] WARNING: RELAY_AUTH_TOKEN is not set — /v1/register accepts any device id.")
 }
