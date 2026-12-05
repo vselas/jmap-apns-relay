@@ -28,6 +28,11 @@
 #   APPSTORE_APP_APPLE_ID=1234567890     # App Store Connect → App Information → Apple ID
 #   APPSTORE_ENVIRONMENT=Production      # or Sandbox, or Production,Sandbox (App Store + TestFlight)
 #   MAX_DEVICES_PER_SUBSCRIPTION=10
+#
+# Grants handed out in RevenueCat also unlock push (never instead of checking
+# a purchase with Apple; only when none is shown):
+#   REVENUECAT_PROJECT_ID=proj1a2b3c4d        # kept on later deploys; "none" turns it off
+#   REVENUECAT_API_KEY_FILE=~/keys/rc-v2-key  # read-only REST API v2 key; first time or to rotate
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 STAGE=${STAGE:-prod}
@@ -71,6 +76,10 @@ if [[ -n "${APNS_KEY_FILE:-}" ]]; then
   grep -q "BEGIN PRIVATE KEY" "$APNS_KEY_FILE" || { echo "$APNS_KEY_FILE is not a .p8 key" >&2; exit 1; }
   put_secret apns-key "$APNS_KEY_FILE"
 fi
+if [[ -n "${REVENUECAT_API_KEY_FILE:-}" ]]; then
+  grep -q '^sk_' "$REVENUECAT_API_KEY_FILE" || { echo "$REVENUECAT_API_KEY_FILE is not a RevenueCat secret key" >&2; exit 1; }
+  put_secret revenuecat-api-key "$REVENUECAT_API_KEY_FILE"
+fi
 for name in auth-token apns-key; do
   aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/$name" --query Parameter.Name --output text >/dev/null 2>&1 || {
     echo "Missing $PARAM_PREFIX/$name. Pass RELAY_AUTH_TOKEN / APNS_KEY_FILE on the first deploy." >&2
@@ -109,6 +118,19 @@ if [[ -z "${DOMAIN_NAME:-}" ]]; then
   [[ -n "$DOMAIN_NAME" ]] && echo "Keeping domain $DOMAIN_NAME"
 fi
 [[ "$DOMAIN_NAME" == none ]] && DOMAIN_NAME=""
+# RevenueCat grants: like the domain, an unset project id keeps the stack's.
+if [[ -z "${REVENUECAT_PROJECT_ID:-}" ]]; then
+  REVENUECAT_PROJECT_ID=$(current_param RevenueCatProjectId)
+  [[ "$REVENUECAT_PROJECT_ID" == None ]] && REVENUECAT_PROJECT_ID=""
+  [[ -n "$REVENUECAT_PROJECT_ID" ]] && echo "Keeping RevenueCat grants (project $REVENUECAT_PROJECT_ID)"
+fi
+[[ "$REVENUECAT_PROJECT_ID" == none ]] && REVENUECAT_PROJECT_ID=""
+if [[ -n "$REVENUECAT_PROJECT_ID" ]]; then
+  aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/revenuecat-api-key" --query Parameter.Name --output text >/dev/null 2>&1 || {
+    echo "Missing $PARAM_PREFIX/revenuecat-api-key. Pass REVENUECAT_API_KEY_FILE." >&2
+    exit 1
+  }
+fi
 CERTIFICATE_ARN="" HOSTED_ZONE_ID=""
 if [[ -n "$DOMAIN_NAME" ]]; then
   # The longest public zone that is a suffix of the name.
@@ -142,6 +164,7 @@ aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
     AppStoreProductIds="${APPSTORE_PRODUCT_IDS:-}" AppStoreAppAppleId="${APPSTORE_APP_APPLE_ID:-}" \
     AppStoreEnvironment="${APPSTORE_ENVIRONMENT:-Production}" \
     MaxDevicesPerSubscription="${MAX_DEVICES_PER_SUBSCRIPTION:-10}" \
+    RevenueCatProjectId="$REVENUECAT_PROJECT_ID" \
     DomainName="$DOMAIN_NAME" CertificateArn="$CERTIFICATE_ARN" HostedZoneId="$HOSTED_ZONE_ID"
 
 output() {

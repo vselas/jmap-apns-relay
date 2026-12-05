@@ -177,6 +177,18 @@ import Testing
         #expect(registrationSummary(sent: nil, stored: nil) == "no token sent, none stored")
     }
 
+    @Test func lapseLogLinesSayWhenAndWhetherAProofCame() {
+        let ended = Date(timeIntervalSince1970: 1_700_000_000)
+        var entitlement = Entitlement(
+            originalTransactionId: "123", productId: "pro", expiresAt: ended, signedAt: ended
+        )
+        #expect(lapseSummary(entitlement, proofSent: false)
+            == "entitlement 123 ended 2023-11-14T22:13:20Z, no proof sent")
+        entitlement.revokedAt = ended
+        #expect(lapseSummary(entitlement, proofSent: true)
+            == "entitlement 123 revoked 2023-11-14T22:13:20Z, proof sent")
+    }
+
     @Test func legacySnapshotMigratesAndParentDirectoryIsCreated() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

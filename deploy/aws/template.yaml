@@ -60,6 +60,14 @@ Parameters:
     Type: Number
     Default: 10
     MinValue: 1
+  RevenueCatProjectId:
+    Type: String
+    Default: ""
+    AllowedPattern: "(proj[A-Za-z0-9]+)?"
+    Description: >
+      RevenueCat project whose promotional grants also unlock push (needs the
+      SecureString /jmap-apns-relay/<stage>/revenuecat-api-key, a read-only
+      REST API v2 key). Empty: App Store purchases only.
   DomainName:
     Type: String
     Default: ""
@@ -84,6 +92,7 @@ Parameters:
 Conditions:
   ReserveConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+  AcceptGrants: !Not [!Equals [!Ref RevenueCatProjectId, ""]]
 
 Resources:
   Table:
@@ -189,6 +198,8 @@ Resources:
           APPSTORE_APP_APPLE_ID: !Ref AppStoreAppAppleId
           APPSTORE_ENVIRONMENT: !Ref AppStoreEnvironment
           APPSTORE_MAX_DEVICES: !Ref MaxDevicesPerSubscription
+          REVENUECAT_PROJECT_ID: !Ref RevenueCatProjectId
+          REVENUECAT_API_KEY_PARAMETER: !If [AcceptGrants, !Sub "/jmap-apns-relay/${Stage}/revenuecat-api-key", ""]
 
   FunctionUrl:
     Type: AWS::Lambda::Url

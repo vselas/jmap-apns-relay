@@ -104,10 +104,23 @@ public struct EntitlementPolicy: Sendable {
     public var maxDevicesPerEntitlement: Int
     /// Slack after `expiresAt` before pushes stop (see `Entitlement.isActive`).
     public var grace: TimeInterval
+    /// Free access handed out by the operator (RevenueCat grants), honoured
+    /// only when no active purchase is shown. Nil: purchases only.
+    public var grants: (any GrantVerifier)?
+    /// How long a grant is trusted before the source is asked again. This
+    /// bounds how long a removed grant keeps delivering.
+    public var grantRecheck: TimeInterval
 
-    public init(verifier: any EntitlementVerifier, maxDevicesPerEntitlement: Int = 10, grace: TimeInterval = 3600) {
+    public static let defaultGrantRecheck: TimeInterval = 6 * 3600
+
+    public init(
+        verifier: any EntitlementVerifier, maxDevicesPerEntitlement: Int = 10, grace: TimeInterval = 3600,
+        grants: (any GrantVerifier)? = nil, grantRecheck: TimeInterval = EntitlementPolicy.defaultGrantRecheck
+    ) {
         self.verifier = verifier
         self.maxDevicesPerEntitlement = maxDevicesPerEntitlement
         self.grace = grace
+        self.grants = grants
+        self.grantRecheck = grantRecheck
     }
 }

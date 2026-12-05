@@ -305,6 +305,19 @@ Refusals carry a JSON `error` the app can act on:
 | 403 | `deviceLimitReached` | The subscription already holds `maxDevices` registrations. |
 | 503 | `entitlementUnavailable` | Apple's revocation check did not answer; retry. |
 
+**Grants (optional).** An operator who sells through RevenueCat can also honour
+access handed out for free there (a promotional entitlement). Set
+`REVENUECAT_PROJECT_ID` and `REVENUECAT_API_KEY` (a read-only REST API v2 secret
+key; on Lambda through `REVENUECAT_API_KEY_PARAMETER`). The client then sends
+`revenueCatAppUserId` with its registration, and **only when no active App Store
+purchase is shown** the relay asks RevenueCat whether that customer has an
+active `promotional` subscription. A purchase is never read from RevenueCat:
+paying is proven by Apple's signature alone. A grant is stored as entitlement
+`grant:<original App User ID>` with the same device limit, and trusted for
+`GRANT_RECHECK_SECONDS` (default 21600) before RevenueCat is asked again, so a
+removed grant stops within that time. RevenueCat unreachable at registration
+is a 503 `entitlementUnavailable`.
+
 The shared `RELAY_AUTH_TOKEN` is still required on top: the subscription is what
 pays, the token keeps scripted clients away from registration.
 

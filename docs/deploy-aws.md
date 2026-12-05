@@ -248,6 +248,16 @@ app must handle the 402/403/503 refusals (see the
 side first**: turning gating on before the app sends a transaction stops push
 for every installed copy.
 
+**Grants from RevenueCat.** To let promotional entitlements granted in
+RevenueCat unlock push as well, create a **read-only REST API v2** secret key in
+RevenueCat (customer information read) and deploy once with
+`REVENUECAT_API_KEY_FILE=<file holding the key> REVENUECAT_PROJECT_ID=proj…`.
+The key goes to `/jmap-apns-relay/<stage>/revenuecat-api-key`; the project id
+is kept on later deploys (`REVENUECAT_PROJECT_ID=none` turns grants off). The
+startup log then says `RevenueCat grants accepted (project …)`. Check a real
+customer before deploying with the opt-in `RevenueCatLiveTests` (see
+`Tests/PushRelayTests/GrantTests.swift`).
+
 **Retention.** Entitlement items carry the table's TTL attribute `expiresAt`,
 set to 90 days after the period ends or the purchase is revoked, so lapsed
 subscriptions are deleted. The privacy policy names this period; change
