@@ -250,13 +250,24 @@ for every installed copy.
 
 **Grants from RevenueCat.** To let promotional entitlements granted in
 RevenueCat unlock push as well, create a **read-only REST API v2** secret key in
-RevenueCat (customer information read) and deploy once with
+RevenueCat with `customer_information:customers:read` and
+`customer_information:subscriptions:read`, and deploy once with
 `REVENUECAT_API_KEY_FILE=<file holding the key> REVENUECAT_PROJECT_ID=proj…`.
 The key goes to `/jmap-apns-relay/<stage>/revenuecat-api-key`; the project id
 is kept on later deploys (`REVENUECAT_PROJECT_ID=none` turns grants off). The
 startup log then says `RevenueCat grants accepted (project …)`. Check a real
 customer before deploying with the opt-in `RevenueCatLiveTests` (see
 `Tests/PushRelayTests/GrantTests.swift`).
+
+In the log, `grant lookup failed: RevenueCat answered HTTP 401` means the key
+is not valid (any more), and `403` that it lacks one of the two permissions.
+**Replacing only the key** (`REVENUECAT_API_KEY_FILE` with an unchanged build)
+is no stack change, so running instances keep the old one until they are
+recycled. Restart them by changing any function setting, for example:
+
+```bash
+aws lambda update-function-configuration --function-name jmap-apns-relay-prod --description "reload key"
+```
 
 **Retention.** Entitlement items carry the table's TTL attribute `expiresAt`,
 set to 90 days after the period ends or the purchase is revoked, so lapsed

@@ -95,10 +95,16 @@ public struct RevenueCatGrantVerifier: GrantVerifier {
     }
 
     /// `REVENUECAT_API_KEY` and `REVENUECAT_PROJECT_ID` together turn grants
-    /// on; either alone is a configuration error.
+    /// on; either alone is a configuration error. Surrounding whitespace is
+    /// dropped: a key stored from a file usually ends with a newline, which
+    /// no HTTP header may carry.
     public static func fromEnvironment(_ environment: [String: String], httpClient: HTTPClient) throws -> RevenueCatGrantVerifier? {
-        let key = environment["REVENUECAT_API_KEY"].flatMap { $0.isEmpty ? nil : $0 }
-        let project = environment["REVENUECAT_PROJECT_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        func value(_ name: String) -> String? {
+            environment[name].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .flatMap { $0.isEmpty ? nil : $0 }
+        }
+        let key = value("REVENUECAT_API_KEY")
+        let project = value("REVENUECAT_PROJECT_ID")
         switch (key, project) {
         case (nil, nil): return nil
         case let (key?, project?): return RevenueCatGrantVerifier(httpClient: httpClient, apiKey: key, projectId: project)
@@ -185,7 +191,10 @@ public struct RevenueCatGrantVerifier: GrantVerifier {
             response = try await httpClient.execute(request, timeout: Self.requestTimeout)
             body = try await response.body.collect(upTo: 1 << 20)
         } catch {
-            throw EntitlementError.retryable("RevenueCat unreachable: \(error)")
+            // Never the error itself: AsyncHTTPClient's can quote the
+            // Authorization header, and this reason is logged.
+            let kind = (error as? HTTPClientError)?.shortDescription ?? "\(type(of: error))"
+            throw EntitlementError.retryable("RevenueCat unreachable: \(kind)")
         }
         if response.status == .notFound { return nil }
         guard (200..<300).contains(response.status.code) else {
