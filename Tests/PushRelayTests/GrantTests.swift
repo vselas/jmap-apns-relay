@@ -271,6 +271,35 @@ private actor Deliveries: PushSender {
         )
     }
 
+    /// The deployed key had the file's trailing newline, so no lookup was sent.
+    @Test func aKeyStoredWithANewlineIsTrimmed() async throws {
+        let client = HTTPClient(eventLoopGroupProvider: .singleton)
+        let verifier = try RevenueCatGrantVerifier.fromEnvironment(
+            ["REVENUECAT_API_KEY": "sk_x\n", "REVENUECAT_PROJECT_ID": " proj1\n"], httpClient: client
+        )
+        try await client.shutdown()
+        #expect(verifier?.apiKey == "sk_x")
+        #expect(verifier?.projectId == "proj1")
+    }
+
+    @Test func aFailedLookupNeverRepeatsTheKey() async throws {
+        let client = HTTPClient(eventLoopGroupProvider: .singleton)
+        // A newline inside the key: refused while building the request.
+        let verifier = RevenueCatGrantVerifier(
+            httpClient: client, apiKey: "sk_topsecret\nrest", projectId: "proj1",
+            baseURL: "http://127.0.0.1:1"
+        )
+        var reason = ""
+        do {
+            _ = try await verifier.activeGrant(customerId: "c")
+        } catch EntitlementError.retryable(let message) {
+            reason = message
+        }
+        try await client.shutdown()
+        #expect(reason.hasPrefix("RevenueCat unreachable: "))
+        #expect(!reason.contains("topsecret"))
+    }
+
     @Test func revenueCatIsOnlyConfiguredWithBothSettings() throws {
         let client = HTTPClient(eventLoopGroupProvider: .singleton)
         defer { try? client.syncShutdown() }
